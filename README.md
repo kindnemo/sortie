@@ -149,7 +149,7 @@ tests/                  # pytest suite with shared fakes in conftest.py
 - [ ] Document classification (text extraction + sentence embeddings)
 - [ ] OCR fallback for scanned PDFs
 - [ ] Undo for recent moves
-- [ ] Local web GUI (FastAPI)
+- [ ] Local web GUI 
 - [ ] Semantic search by description (reuses the stored embeddings)
 - [ ] Packaging with PyInstaller
 - [ ] ONNX export and quantization to cut memory use

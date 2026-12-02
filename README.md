@@ -9,7 +9,6 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.7.1_CPU-ee4c2c?style=flat-square&logo=pytorch&logoColor=white)
 ![Status](https://img.shields.io/badge/status-early_development-orange?style=flat-square)
 
-⭐ If you like this project, star it on GitHub — it helps a lot!
 
 [Overview](#overview) • [Features](#features) • [How it works](#how-it-works) • [Getting started](#getting-started) • [Status](#status) • [Resources](#resources)
 
@@ -146,7 +145,7 @@ tests/                  # pytest suite with shared fakes in conftest.py
 - [x] Extension-based sorting with `watchdog`
 - [x] Duplicate detection, collision handling, and SQLite move log
 - [x] CLIP zero-shot image subfolder classification with a review folder
-- [ ] Threshold calibration on real files
+- [x] Threshold calibration on real files
 - [ ] Document classification (text extraction + sentence embeddings)
 - [ ] OCR fallback for scanned PDFs
 - [ ] Undo for recent moves

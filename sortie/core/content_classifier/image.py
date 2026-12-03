@@ -1,4 +1,5 @@
 import numpy as np
+from collections import OrderedDict
 from sortie.core.content_classifier.clip_model import backend
 from typing import NamedTuple
 import logging
@@ -11,8 +12,8 @@ class ImageResult(NamedTuple):
     embedding: np.ndarray
 
 
-THRESHOLD = 0.22  # Placeholder. Calibrating later
-_text_cache = {}
+THRESHOLD = 8  # Placeholder. Calibrating later
+_text_cache = OrderedDict()
 
 
 def image_candidates(tree):
@@ -41,6 +42,7 @@ def _text_features(candidates):
 
     key = tuple((name, tuple(prompts)) for name, prompts in candidates)
     if key in _text_cache:
+        _text_cache.move_to_end(key)  
         return _text_cache[key]
 
     flat = [p for _, prompts in candidates for p in prompts]
@@ -54,6 +56,8 @@ def _text_features(candidates):
 
     out = np.stack(rows)
     _text_cache[key] = out
+    while len(_text_cache) > THRESHOLD:
+        _text_cache.popitem(last=False) 
     return out
 
 

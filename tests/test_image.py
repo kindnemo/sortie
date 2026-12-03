@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from PIL import Image
+from collections import OrderedDict
 from sortie.core.content_classifier import image
 
 
@@ -30,7 +31,7 @@ class FakeBackend:
 @pytest.fixture(autouse=True)
 def fresh_cache(monkeypatch):
     """Wipe _text_cache before every test so cached vectors don't leak."""
-    monkeypatch.setattr(image, "_text_cache", {})
+    monkeypatch.setattr(image, "_text_cache", OrderedDict())
 
 
 @pytest.fixture
@@ -118,3 +119,46 @@ def test_averaging_renormalizes(monkeypatch, sample_image):
     monkeypatch.setattr(image, "backend", FakeBackend(text, E[0]))
     r = image.classify_image(sample_image, cands)
     assert r.confidence == pytest.approx(0.707, abs=1e-3)
+
+
+# ── Cache size limit (issue #12) ─────────────────────────────────────
+A = [("deserts", ["desert"])]
+B = [("memes", ["meme"])]
+C = [("shots", ["shot"])]
+
+
+def _key(cands):
+    return tuple((name, tuple(prompts)) for name, prompts in cands)
+
+
+def test_cache_is_capped(monkeypatch):
+    monkeypatch.setattr(image, "backend", FakeBackend(TEXT, E[0]))
+    monkeypatch.setattr(image, "THRESHOLD", 2)
+    for cands in (A, B, C):
+        image._text_features(cands)
+    assert len(image._text_cache) == 2
+
+
+def test_oldest_entry_is_evicted(monkeypatch):
+    monkeypatch.setattr(image, "backend", FakeBackend(TEXT, E[0]))
+    monkeypatch.setattr(image, "THRESHOLD", 2)
+    for cands in (A, B, C):
+        image._text_features(cands)
+    assert _key(A) not in image._text_cache
+    assert _key(B) in image._text_cache
+    assert _key(C) in image._text_cache
+
+
+def test_cache_hit_refreshes_entry(monkeypatch):
+    """Reading A makes B the oldest, so adding C should evict B, not A."""
+    fake = FakeBackend(TEXT, E[0])
+    monkeypatch.setattr(image, "backend", fake)
+    monkeypatch.setattr(image, "THRESHOLD", 2)
+    image._text_features(A)
+    image._text_features(B)
+    image._text_features(A)          # hit: A becomes most recently used
+    image._text_features(C)
+    assert _key(A) in image._text_cache
+    assert _key(B) not in image._text_cache
+    assert _key(C) in image._text_cache
+    assert fake.text_calls == 3      # A, B and C each encoded once

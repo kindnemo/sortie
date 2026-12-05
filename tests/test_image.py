@@ -118,3 +118,14 @@ def test_averaging_renormalizes(monkeypatch, sample_image):
     monkeypatch.setattr(image, "backend", FakeBackend(text, E[0]))
     r = image.classify_image(sample_image, cands)
     assert r.confidence == pytest.approx(0.707, abs=1e-3)
+
+
+def test_classify_image_propagates_backend_model_name(monkeypatch, sample_image):
+    from sortie.core.content_classifier.clip_model import MODEL_ID
+
+    fake = FakeBackend(TEXT, E[1])
+    monkeypatch.setattr(image, "backend", fake)
+    assert image.classify_image(sample_image, CANDS).model_name == MODEL_ID
+
+    fake.model_name = "custom-clip:test"
+    assert image.classify_image(sample_image, CANDS).model_name == "custom-clip:test"

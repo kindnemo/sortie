@@ -3,6 +3,7 @@ from PIL import Image
 from types import SimpleNamespace as NS
 
 from sortie.core.content_classifier import image
+from sortie.core.content_classifier.clip_model import MODEL_ID
 from sortie.core.content_classifier.dispatch import (
     classify_content, NO_OPINION, NEEDS_REVIEW,
 )
@@ -47,6 +48,7 @@ def test_confident_match(monkeypatch, sample_image):
     assert d.subfolder == "memes"
     assert d.confidence == pytest.approx(1.0)
     assert d.embedding is not None
+    assert d.model_name == MODEL_ID
 
 
 def test_below_threshold(monkeypatch, sample_image):
@@ -56,6 +58,8 @@ def test_below_threshold(monkeypatch, sample_image):
     assert d.subfolder == NEEDS_REVIEW
     assert d.confidence == pytest.approx(0.0)
     assert d.confidence is not None   # judged but unsure, NOT "never looked"
+    assert d.embedding is not None
+    assert d.model_name == MODEL_ID
 
 
 def test_wrong_category(monkeypatch, sample_image):

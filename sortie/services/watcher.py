@@ -171,6 +171,18 @@ class Handler(FileSystemEventHandler):
                 )
             except Exception as e:
                 print(f"Error logging move for {file_path.name}: {e}")
+
+            if decision.embedding is not None and decision.model_name is not None:
+                try:
+                    movelog.store_embedding(
+                        file_path = str(new_path),
+                        embedding = decision.embedding,
+                        model_name = decision.model_name,
+                        modality = "image",
+                        file_hash = file_hash,
+                    )
+                except Exception as e:
+                    print(f"Error storing embedding for {file_path.name}: {e}")
         
 
         

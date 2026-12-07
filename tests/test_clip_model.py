@@ -85,3 +85,8 @@ def test_load_clip_caches_failure_without_retrying(monkeypatch):
     assert len(calls["create"]) == 1
     assert calls["eval"] == 1
     assert calls["tokenizer"] == [clip_model.MODEL_NAME]
+
+
+def test_backend_exposes_model_id():
+    assert clip_model.MODEL_ID == f"{clip_model.MODEL_NAME}:{clip_model.PRETRAINED}"
+    assert clip_model.backend.model_name == clip_model.MODEL_ID

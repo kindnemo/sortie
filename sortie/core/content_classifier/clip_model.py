@@ -11,6 +11,7 @@ _load_failed = False
 
 MODEL_NAME = "ViT-B-16-quickgelu"  #Changed from ViT-B-32 to ViT-B-16-quickgelu to match the models activation function correctly. This is the model used by OpenAI in their CLIP paper and is the default model used by OpenCLIP.
 PRETRAINED = "openai"
+MODEL_ID = f"{MODEL_NAME}:{PRETRAINED}"
 
 def load_clip() -> bool:
     """
@@ -38,6 +39,7 @@ def load_clip() -> bool:
     return True
 
 class CLIPBackend:
+    model_name = MODEL_ID
 
     def is_loaded(self) -> bool:
         return _model is not None

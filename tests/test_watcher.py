@@ -2,6 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from sortie.core.content_classifier.dispatch import ContentDecision, NEEDS_REVIEW, NO_OPINION
@@ -306,6 +307,76 @@ def test_handler_splits_nested_extension_category_for_gif(watch_directory, monke
         needs_review=False,
         file_hash="file-hash",
     )
+
+
+@pytest.mark.parametrize(
+    ("subfolder", "expected_folder"),
+    [("memes", "memes"), (NEEDS_REVIEW, "Needs Review")],
+)
+def test_handler_stores_embedding_at_destination_path(watch_directory, monkeypatch, subfolder, expected_folder):
+    watch_directory.mkdir()
+    source = watch_directory / "photo.jpg"
+    source.write_text("image data")
+    _setup_handler_mocks(monkeypatch, file_hash="hash-123")
+    vec = np.array([0.6, 0.8], dtype=np.float32)
+    monkeypatch.setattr(
+        watcher,
+        "classify_content",
+        lambda *_: ContentDecision(subfolder, 0.9, vec, "ViT-B-16-quickgelu:openai"),
+    )
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    destination = watch_directory / "Images" / expected_folder / "photo.jpg"
+    rows = watcher.movelog.get_all_embeddings("ViT-B-16-quickgelu:openai", "image")
+    assert len(rows) == 1
+    assert rows[0]["file_path"] == str(destination)
+    assert rows[0]["file_hash"] == "hash-123"
+    np.testing.assert_allclose(rows[0]["embedding"], vec, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        NO_OPINION,
+        ContentDecision("memes", 0.9, np.array([1.0, 0.0], dtype=np.float32), None),
+    ],
+)
+def test_handler_skips_store_embedding_when_embedding_or_model_missing(watch_directory, monkeypatch, decision):
+    watch_directory.mkdir()
+    source = watch_directory / "photo.jpg"
+    source.write_text("image data")
+    _setup_handler_mocks(monkeypatch)
+    store_embedding = Mock()
+    monkeypatch.setattr(watcher.movelog, "store_embedding", store_embedding)
+    monkeypatch.setattr(watcher, "classify_content", lambda *_: decision)
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    store_embedding.assert_not_called()
+
+
+def test_handler_logs_move_when_store_embedding_fails(watch_directory, monkeypatch):
+    watch_directory.mkdir()
+    source = watch_directory / "photo.jpg"
+    source.write_text("image data")
+    log_move = _setup_handler_mocks(monkeypatch)
+    vec = np.array([0.6, 0.8], dtype=np.float32)
+    monkeypatch.setattr(
+        watcher,
+        "classify_content",
+        lambda *_: ContentDecision("memes", 0.9, vec, "ViT-B-16-quickgelu:openai"),
+    )
+    monkeypatch.setattr(
+        watcher.movelog,
+        "store_embedding",
+        Mock(side_effect=RuntimeError("db write failed")),
+    )
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    assert (watch_directory / "Images" / "memes" / "photo.jpg").exists()
+    log_move.assert_called_once()
 
 
 @pytest.mark.parametrize(

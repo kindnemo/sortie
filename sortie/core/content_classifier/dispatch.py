@@ -11,6 +11,7 @@ class ContentDecision(NamedTuple):
     subfolder: str | None  # None = "no opinion"
     confidence: float | None = None # None = never judged; a number = the model judged
     embedding: np.ndarray | None = None
+    model_name: str | None = None  # Name of the model used for classification
 
 NO_OPINION = ContentDecision(None)
 NEEDS_REVIEW = "Needs Review"
@@ -40,9 +41,9 @@ def classify_content(path, top_category, tree, threshold=THRESHOLD):
         # Gate 5: Checking if confidence is higher than threshold
         folder = pick_folder(result.name, result.confidence, threshold)
         if folder is None:
-            return ContentDecision(NEEDS_REVIEW, result.confidence, result.embedding)
+            return ContentDecision(NEEDS_REVIEW, result.confidence, result.embedding, result.model_name)
 
-        return ContentDecision(folder, result.confidence, result.embedding)
+        return ContentDecision(folder, result.confidence, result.embedding, result.model_name)
 
 
     except Exception:

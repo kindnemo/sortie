@@ -10,6 +10,7 @@ class ImageResult(NamedTuple):
     name: str
     confidence: float
     embedding: np.ndarray
+    model_name: str  # Name of the model and its weights
 
 
 THRESHOLD = 0.22  # Placeholder. Calibrating later
@@ -107,7 +108,10 @@ def classify_image(path, candidates):
     if scores is None:
         return None
     best = max(range(len(scores)), key = scores.__getitem__)
-    return ImageResult(name = candidates[best][0], confidence = float(scores[best]), embedding = img_f)
+    return ImageResult(name = candidates[best][0], 
+                       confidence = float(scores[best]), 
+                       embedding = img_f,
+                       model_name = getattr(backend, "model_name", MODEL_ID))  # Use the model name from the backend, or fallback to MODEL_ID
 
 def pick_folder(name, confidence, threshold = THRESHOLD):
     # Picks the folder if the confidence is above the threshold, otherwise returns None

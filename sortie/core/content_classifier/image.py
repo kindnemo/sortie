@@ -12,7 +12,7 @@ class ImageResult(NamedTuple):
     embedding: np.ndarray
 
 
-THRESHOLD = 8  # Placeholder. Calibrating later
+THRESHOLD = 0.22  # Placeholder. Calibrating later
 _text_cache = OrderedDict()
 
 

@@ -11,6 +11,8 @@ dependencies = [
     "watchdog",
     "pyyaml",
     "numpy",
+    "python-docx",
+    "pdfplumber"
 ]
 
 [tool.setuptools.packages.find]

@@ -2,5 +2,5 @@ watchdog>=6.0.0
 pyyaml
 platformdirs
 numpy
-python-docx
 pdfplumber
+python-docx

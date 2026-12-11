@@ -2,6 +2,7 @@ import numpy as np
 from collections import OrderedDict
 from sortie.core.content_classifier.clip_model import backend, MODEL_ID
 from typing import NamedTuple
+from sortie.core.content_classifier.candidates import candidates
 import logging
 logger = logging.getLogger(__name__)
 
@@ -25,10 +26,7 @@ def image_candidates(tree):
         tree (CategoryNode): The root of the category tree.
     """
 
-    images = tree.children["Images"] 
-    return[
-        (c.name, c.prompts) for c in images.children.values() if c.prompts
-    ]
+    return candidates(tree, "Images")
 
 
 def _text_features(candidates):

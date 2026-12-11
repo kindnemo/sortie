@@ -4,13 +4,14 @@ import pytest
 from PIL import Image
 from collections import OrderedDict
 
-from sortie.core.content_classifier import image
+from sortie.core.content_classifier import image, document
 
 
 @pytest.fixture(autouse=True)
 def fresh_cache(monkeypatch):
     """Wipe _text_cache before every test so cached vectors don't leak."""
     monkeypatch.setattr(image, "_text_cache", OrderedDict())
+    monkeypatch.setattr(document, "_text_cache", OrderedDict())
 
 
 @pytest.fixture

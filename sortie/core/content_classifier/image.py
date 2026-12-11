@@ -1,6 +1,6 @@
 import numpy as np
 from collections import OrderedDict
-from sortie.core.content_classifier.clip_model import backend
+from sortie.core.content_classifier.clip_model import backend, MODEL_ID
 from typing import NamedTuple
 import logging
 logger = logging.getLogger(__name__)

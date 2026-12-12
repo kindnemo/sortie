@@ -379,6 +379,88 @@ def test_handler_logs_move_when_store_embedding_fails(watch_directory, monkeypat
     log_move.assert_called_once()
 
 
+def test_handler_routes_classified_document_to_subfolder(watch_directory, monkeypatch):
+    watch_directory.mkdir()
+    source = watch_directory / "resume.pdf"
+    source.write_text("pdf data")
+    log_move = _setup_handler_mocks(monkeypatch)
+    monkeypatch.setattr(
+        watcher,
+        "classify_content",
+        lambda *_: ContentDecision("resume", 0.85, modality="document"),
+    )
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    destination = watch_directory / "Documents" / "resume" / "resume.pdf"
+    assert destination.exists()
+    log_move.assert_called_once_with(
+        source_path=str(source),
+        dest_path=str(destination),
+        chain=["Documents", "resume"],
+        confidence=0.85,
+        needs_review=False,
+        file_hash="file-hash",
+    )
+
+
+def test_handler_routes_low_confidence_document_to_needs_review(watch_directory, monkeypatch):
+    watch_directory.mkdir()
+    source = watch_directory / "notes.pdf"
+    source.write_text("pdf data")
+    log_move = _setup_handler_mocks(monkeypatch)
+    monkeypatch.setattr(
+        watcher,
+        "classify_content",
+        lambda *_: ContentDecision(NEEDS_REVIEW, 0.1, modality="document"),
+    )
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    destination = watch_directory / "Documents" / "Needs Review" / "notes.pdf"
+    assert destination.exists()
+    log_move.assert_called_once_with(
+        source_path=str(source),
+        dest_path=str(destination),
+        chain=["Documents", "Needs Review"],
+        confidence=0.1,
+        needs_review=True,
+        file_hash="file-hash",
+    )
+
+
+@pytest.mark.parametrize(
+    ("subfolder", "expected_folder"),
+    [("resume", "resume"), (NEEDS_REVIEW, "Needs Review")],
+)
+def test_handler_stores_document_embedding_with_document_modality(
+    watch_directory, monkeypatch, subfolder, expected_folder
+):
+    watch_directory.mkdir()
+    source = watch_directory / "resume.pdf"
+    source.write_text("pdf data")
+    _setup_handler_mocks(monkeypatch, file_hash="doc-hash-123")
+    vec = np.array([0.6, 0.8], dtype=np.float32)
+    monkeypatch.setattr(
+        watcher,
+        "classify_content",
+        lambda *_: ContentDecision(
+            subfolder, 0.9, vec, "sentence-transformers/all-MiniLM-L12-v2", modality="document"
+        ),
+    )
+
+    watcher.Handler(watch_directory, tree=object()).handle_files(source)
+
+    destination = watch_directory / "Documents" / expected_folder / "resume.pdf"
+    rows = watcher.movelog.get_all_embeddings("sentence-transformers/all-MiniLM-L12-v2", "document")
+    assert len(rows) == 1
+    assert rows[0]["file_path"] == str(destination)
+    assert rows[0]["file_hash"] == "doc-hash-123"
+    assert rows[0]["modality"] == "document"
+    np.testing.assert_allclose(rows[0]["embedding"], vec, rtol=1e-5)
+    assert watcher.movelog.get_all_embeddings("sentence-transformers/all-MiniLM-L12-v2", "image") == []
+
+
 @pytest.mark.parametrize(
     ("method", "attribute"),
     [("on_created", "src_path"), ("on_moved", "dest_path")],

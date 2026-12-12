@@ -79,28 +79,27 @@ categories:
   Documents:
     children:
       resume:
-        primary: "a resume or CV listing work experience, education, and professional skills"
+        primary: "Work experience, education, skills, references, projects, certifications"
         ensemble:
-          - "a resume or CV listing work experience, education, and professional skills"
-          - "a job application document showing a candidate's career history, qualifications, and contact details"
-          - "a structured CV with sections for employment history, academic background, and skill set"
-          - "a professional resume with clearly defined sections including work experience, education, and achievements"
-
+          - "Work experience, education, skills, references, projects, certifications"
+          - "Curriculum Vitae, professional summary, career objective, employment history"
+          - "Professional experience, Bachelor of Science, university, GPA, graduated"
+          - "Technical skills, core competencies, achievements, contact information, LinkedIn"
       invoice:
-        primary: "an invoice or bill listing purchased items or services with individual prices and a total amount due"
+        primary: "Invoice number, bill to, amount due, subtotal, tax, payment terms"
         ensemble:
-          - "an invoice or bill listing purchased items or services with individual prices and a total amount due"
-          - "a payment invoice with line items, quantities, unit costs, subtotal, tax, and grand total"
-          - "a financial invoice document from a business showing itemised charges and payment terms"
-          - "a billing document showing product descriptions, prices, and a payment total"
+          - "Invoice number, bill to, amount due, subtotal, tax, payment terms"
+          - "Invoice date, due date, balance due, total due, net 30, remit payment to"
+          - "Item description, quantity, unit price, line total, sales tax, grand total"
+          - "Tax invoice, billing address, purchase order number, statement of charges"
 
       legal:
-        primary: "a legal contract or formal agreement between two or more parties with numbered clauses and signature blocks"
+        primary: "This Agreement is entered into as of, by and between, hereinafter referred to as"
         ensemble:
-          - "a legal contract or formal agreement between two or more parties with numbered clauses and signature blocks"
-          - "a legal document such as a contract, terms of service, or agreement with binding obligations and conditions"
-          - "a formal legal agreement with definitions, obligations, and signature sections"
-          - "a contract document containing legal language, party names, numbered articles, and execution blocks"
+          - "This Agreement is entered into as of, by and between, hereinafter referred to as"
+          - "Whereas, the parties agree to the terms and conditions set forth herein, including obligations and rights"
+          - "In witness whereof, the parties have executed this Agreement as of the date first written above"
+          - "The undersigned hereby acknowledge and accept the terms of this legal document, binding upon both parties"
 
   Videos:
     primary: "a video file"

@@ -1,13 +1,37 @@
+import numpy as np
 import pytest
 from PIL import Image
 from types import SimpleNamespace as NS
 
-from sortie.core.content_classifier import image
+from sortie.core.content_classifier import image, document, dispatch
 from sortie.core.content_classifier.clip_model import MODEL_ID
+from sortie.core.content_classifier.text_model import MODEL_ID as DOC_MODEL_ID
 from sortie.core.content_classifier.dispatch import (
     classify_content, NO_OPINION, NEEDS_REVIEW,
 )
 from helpers import FakeBackend, E, TEXT
+
+DOC_TEXT = "my doc"
+
+
+@pytest.fixture
+def sample_doc(tmp_path):
+    """Create a dummy PDF path (extract_text is patched in unit tests)."""
+    p = tmp_path / "sample.pdf"
+    p.write_text("placeholder")
+    return p
+
+
+def patch_doc_text(monkeypatch, text=DOC_TEXT):
+    """Make document.extract_text return fixed text (or None) without parsing PDFs."""
+    monkeypatch.setattr(document, "extract_text", lambda path: text)
+
+
+def make_doc_backend(monkeypatch, doc_vec, *, loaded=True, extra_text=None):
+    vecs = {**TEXT, "report": E[1], DOC_TEXT: doc_vec, **(extra_text or {})}
+    fake = FakeBackend(vecs, None, loaded=loaded)
+    monkeypatch.setattr(document, "backend", fake)
+    return fake
 
 
 # ── Fake trees ───────────────────────────────────────────────────────
@@ -21,7 +45,10 @@ TREE = NS(children={"Images": NS(children={
 # Tree with no subcategories under Images
 EMPTY_TREE = NS(children={"Images": NS(children={})})
 
-# Tree with both Images AND Documents children (for gate 1 test)
+# Tree with no subcategories under Documents
+EMPTY_DOCS_TREE = NS(children={"Documents": NS(children={})})
+
+# Tree with Images, Documents, and an unhandled top-level category (for gate 1 test)
 TREE_WITH_DOCS = NS(children={
     "Images": NS(children={
         "d": NS(name="deserts", prompts=["desert"]),
@@ -30,6 +57,9 @@ TREE_WITH_DOCS = NS(children={
     }),
     "Documents": NS(children={
         "r": NS(name="reports", prompts=["report"]),
+    }),
+    "Videos": NS(children={
+        "c": NS(name="clips", prompts=["report"]),
     }),
 })
 
@@ -49,6 +79,7 @@ def test_confident_match(monkeypatch, sample_image):
     assert d.confidence == pytest.approx(1.0)
     assert d.embedding is not None
     assert d.model_name == MODEL_ID
+    assert d.modality == "image"
 
 
 def test_below_threshold(monkeypatch, sample_image):
@@ -60,18 +91,17 @@ def test_below_threshold(monkeypatch, sample_image):
     assert d.confidence is not None   # judged but unsure, NOT "never looked"
     assert d.embedding is not None
     assert d.model_name == MODEL_ID
+    assert d.modality == "image"
 
 
 def test_wrong_category(monkeypatch, sample_image):
-    """top_category='Documents' → Gate 1 rejects → NO_OPINION.
+    """Unhandled top_category='Videos' → Gate 1 rejects → NO_OPINION.
 
-    The tree has Documents children with prompts, and docs_text maps "report"
-    to E[1] (matching the image vector). Without gate 1, CLIP would return a
-    confident result instead of crashing with KeyError.
+    Even when the tree has Videos children with prompts, Gate 1 rejects
+    before either classifier inspects the file.
     """
-    docs_text = {**TEXT, "report": E[1]}
-    monkeypatch.setattr(image, "backend", FakeBackend(docs_text, E[1]))
-    d = classify_content(sample_image, "Documents", TREE_WITH_DOCS)
+    monkeypatch.setattr(image, "backend", FakeBackend({**TEXT, "report": E[1]}, E[1]))
+    d = classify_content(sample_image, "Videos", TREE_WITH_DOCS)
     assert d == NO_OPINION
 
 
@@ -155,3 +185,132 @@ def test_real_tree_has_candidates(monkeypatch, sample_image):
     assert d != NO_OPINION
     assert d.subfolder is not None
     assert d.confidence is not None
+    assert d.modality == "image"
+
+
+# ── Document gate tests ──────────────────────────────────────────────
+def test_document_confident_match(monkeypatch, sample_doc):
+    """Document vector E[1] aligns with 'report' → 'reports', modality='document'."""
+    patch_doc_text(monkeypatch)
+    make_doc_backend(monkeypatch, E[1])
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d.subfolder == "reports"
+    assert d.confidence == pytest.approx(1.0)
+    assert d.embedding is not None
+    assert d.model_name == DOC_MODEL_ID
+    assert d.modality == "document"
+
+
+def test_document_below_threshold(monkeypatch, sample_doc):
+    """Document vector E[3] orthogonal to all → NEEDS_REVIEW, confidence 0.0."""
+    patch_doc_text(monkeypatch)
+    make_doc_backend(monkeypatch, E[3])
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d.subfolder == NEEDS_REVIEW
+    assert d.confidence == pytest.approx(0.0)
+    assert d.confidence is not None
+    assert d.embedding is not None
+    assert d.model_name == DOC_MODEL_ID
+    assert d.modality == "document"
+
+
+@pytest.mark.parametrize("filename", ["notes.rtf", "photo.jpg"])
+def test_document_unsupported_extension(monkeypatch, tmp_path, filename):
+    """Unsupported document extensions (.rtf, .jpg) → Gate 2 rejects before text extraction."""
+    p = tmp_path / filename
+    p.write_text("some content")
+    extract_calls = []
+    monkeypatch.setattr(document, "extract_text", lambda path: extract_calls.append(path))
+    fake = make_doc_backend(monkeypatch, E[1])
+
+    d = classify_content(p, "Documents", TREE_WITH_DOCS)
+    assert d == NO_OPINION
+    assert extract_calls == []
+    assert fake.text_calls == 0
+
+
+def test_document_no_candidates(monkeypatch, sample_doc):
+    """Tree has no subcategories under Documents → Gate 3 rejects → NO_OPINION."""
+    extract_calls = []
+    monkeypatch.setattr(document, "extract_text", lambda path: extract_calls.append(path))
+    fake = make_doc_backend(monkeypatch, E[1])
+
+    d = classify_content(sample_doc, "Documents", EMPTY_DOCS_TREE)
+    assert d == NO_OPINION
+    assert extract_calls == []
+    assert fake.text_calls == 0
+
+
+def test_document_no_extractable_text(monkeypatch, sample_doc):
+    """Scanned/empty document returns None from extract_text → Gate 4 → NO_OPINION."""
+    patch_doc_text(monkeypatch, None)
+    fake = make_doc_backend(monkeypatch, E[1])
+
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d == NO_OPINION
+    assert fake.text_calls == 0
+
+
+def test_document_model_unavailable(monkeypatch, sample_doc):
+    """Document backend refuses to load → Gate 4 rejects → NO_OPINION."""
+    patch_doc_text(monkeypatch)
+    make_doc_backend(monkeypatch, E[1], loaded=False)
+
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d == NO_OPINION
+
+
+def test_document_containment(monkeypatch, sample_doc):
+    """Prompt encoding error escapes score_document → caught by classify_content → NO_OPINION."""
+    class PromptsBroken(FakeBackend):
+        def encode_texts(self, texts):
+            if texts == [DOC_TEXT]:
+                return np.stack([E[1]])
+            raise RuntimeError("prompts failed")
+
+    patch_doc_text(monkeypatch)
+    monkeypatch.setattr(document, "backend", PromptsBroken(TEXT, None))
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d == NO_OPINION
+
+
+def test_document_threshold_reaches_pick_folder(monkeypatch, sample_doc):
+    """Explicit threshold overrides DOC_THRESHOLD."""
+    patch_doc_text(monkeypatch)
+    make_doc_backend(monkeypatch, E[1])
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS, threshold=1.5)
+    assert d.subfolder == NEEDS_REVIEW
+    assert d.confidence == pytest.approx(1.0)
+    assert d.modality == "document"
+
+
+def test_document_uses_doc_threshold_by_default(monkeypatch, sample_doc):
+    """Default threshold=None selects DOC_THRESHOLD for Documents, not image THRESHOLD."""
+    patch_doc_text(monkeypatch)
+    doc_vec = np.array([1.0, 1.0, 0.0, 0.0], dtype=np.float32) / np.sqrt(2.0)
+    make_doc_backend(monkeypatch, doc_vec)
+    monkeypatch.setattr(dispatch, "THRESHOLD", 0.22)
+    monkeypatch.setattr(dispatch, "DOC_THRESHOLD", 0.9)
+
+    d = classify_content(sample_doc, "Documents", TREE_WITH_DOCS)
+    assert d.subfolder == NEEDS_REVIEW
+    assert d.confidence == pytest.approx(1 / np.sqrt(2), abs=1e-3)
+    assert d.modality == "document"
+
+
+def test_real_tree_has_document_candidates(monkeypatch, tmp_path):
+    """Load the actual category YAML and classify a real .txt document end-to-end."""
+    from sortie.core.config import CategoryNode
+
+    real_tree = CategoryNode.load_category_tree()
+    doc_file = tmp_path / "invoice.txt"
+    doc_file.write_text(
+        "Invoice number 1042, bill to Acme Corp, subtotal 100.00, tax 8.00, amount due 108.00."
+    )
+
+    monkeypatch.setattr(document, "backend", AnyTextBackend({}, None))
+    d = classify_content(doc_file, "Documents", real_tree)
+    assert d != NO_OPINION
+    assert d.subfolder is not None
+    assert d.confidence is not None
+    assert d.modality == "document"

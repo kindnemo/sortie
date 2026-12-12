@@ -146,7 +146,7 @@ tests/                  # pytest suite with shared fakes in conftest.py
 - [x] Duplicate detection, collision handling, and SQLite move log
 - [x] CLIP zero-shot image subfolder classification with a review folder
 - [x] Threshold calibration on real files
-- [ ] Document classification (text extraction + sentence embeddings)
+- [x] Document classification (text extraction + sentence embeddings)
 - [ ] OCR fallback for scanned PDFs
 - [ ] Undo for recent moves
 - [ ] Local web GUI 

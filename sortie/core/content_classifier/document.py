@@ -76,6 +76,9 @@ def document_features(path):
 def score_document(path, cands):
     """Return similarity scores and the document embedding, if available."""
 
+    if not cands:
+        return None, None
+
     try:
         doc_f = document_features(path)
     except Exception as e:

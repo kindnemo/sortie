@@ -25,7 +25,7 @@ def load_text_model() -> bool:
         return True
 
     except Exception:
-        logger.exception("Failed to load text classification model: %s", MODEL_NAME)
+        logger.exception("Failed to load text classification mo`del: %s", MODEL_NAME)
         _load_failed = True
         return False
 

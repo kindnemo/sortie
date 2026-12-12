@@ -203,3 +203,19 @@ def test_document_candidates_reads_the_documents_branch():
 def test_document_candidates_without_documents_branch_is_empty():
     tree = NS(children={"Images": NS(children={})})
     assert document.document_candidates(tree) == []
+
+
+def test_empty_candidates_returns_none_without_reading_or_encoding(monkeypatch):
+    extract_calls = []
+
+    def fake_extract(path):
+        extract_calls.append(path)
+        return DOC_TEXT
+
+    monkeypatch.setattr(document, "extract_text", fake_extract)
+    fake = make_backend(monkeypatch, E[1])
+
+    assert document.classify_document(FAKE_PATH, []) is None
+    assert document.score_document(FAKE_PATH, []) == (None, None)
+    assert extract_calls == []
+    assert fake.text_calls == 0

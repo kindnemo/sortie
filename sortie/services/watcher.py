@@ -3,6 +3,8 @@ import sys
 import time 
 import shutil
 from pathlib import Path
+
+from sortie.core.content_classifier.document import document_candidates
 from sortie.core import movelog, settings
 
 
@@ -178,7 +180,7 @@ class Handler(FileSystemEventHandler):
                         file_path = str(new_path),
                         embedding = decision.embedding,
                         model_name = decision.model_name,
-                        modality = "image",
+                        modality = decision.modality,
                         file_hash = file_hash,
                     )
                 except Exception as e:
@@ -250,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Warning: no image subcategories with prompts found")
         else:
             print(f"CLIP candidates: {[name for name, _ in cands]}")
+            print(f"Document candidates: {[name for name, _ in document_candidates(tree)]}")
     except Exception as e:
         print(f"Warning: could not load category tree ({e}); sorting by extension only")
     

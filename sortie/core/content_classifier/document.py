@@ -15,7 +15,7 @@ class DocumentResult(NamedTuple):
     model_name: str  # Name of the model and its weights
 
 
-DOC_THRESHOLD = 0.22  # Placeholder. Calibrating later
+DOC_THRESHOLD = 0.28  # Calibrated score under content-like prompts for OOD documents (e.g., scanned PDFs, empty docs, unsupported formats)
 MAX_CACHE_ENTRIES = 8
 _text_cache = OrderedDict()
 

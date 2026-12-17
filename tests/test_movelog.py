@@ -65,14 +65,24 @@ def test_get_recent_moves_respects_limit(fresh_db):
     assert len(moves) == 2
 
 
+def test_log_move_returns_inserted_id(fresh_db):
+    move_id = movelog.log_move("/src", "/dest", ["X"], 0.7, False, file_hash="hash-1")
+    row = movelog.get_move(move_id)
+    assert isinstance(move_id, int)
+    assert row is not None
+    assert row["id"] == move_id
+    assert row["file_hash"] == "hash-1"
+
+
 # ---------- get_move ----------
 
 def test_get_move_returns_matching_row(fresh_db):
-    movelog.log_move("/src", "/dest", ["X"], 0.7, False)
+    movelog.log_move("/src", "/dest", ["X"], 0.7, False, file_hash="abc")
     inserted_id = movelog.get_recent_moves()[0]["id"]
     row = movelog.get_move(inserted_id)
     assert row is not None
     assert row["source_path"] == "/src"
+    assert row["file_hash"] == "abc"
 
 
 def test_get_move_returns_none_when_missing(fresh_db):
@@ -95,6 +105,18 @@ def test_moves_start_as_not_undone(fresh_db):
     movelog.log_move("/src", "/dest", ["X"], 0.7, False)
     row = movelog.get_recent_moves()[0]
     assert row["undone"] is False
+
+
+def test_finalize_undo_marks_row_and_deletes_matching_embedding(fresh_db):
+    move_id = movelog.log_move("/src", "/dest.jpg", ["Images"], 0.8, False, file_hash="h1")
+    movelog.store_embedding("/dest.jpg", make_vector(1), "ViT-B-16", "image", file_hash="h1")
+    movelog.store_embedding("/other.jpg", make_vector(2), "ViT-B-16", "image", file_hash="h2")
+
+    movelog.finalize_undo(move_id, "/dest.jpg")
+
+    assert movelog.get_move(move_id)["undone"] is True
+    remaining = movelog.get_all_embeddings("ViT-B-16", "image")
+    assert [row["file_path"] for row in remaining] == ["/other.jpg"]
 
 
 # ---------- store_embedding / get_all_embeddings ----------

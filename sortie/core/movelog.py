@@ -17,8 +17,9 @@ def _connect():
         sqlite3.Connection: open connection to movelog.db
     """
 
-    conn = sqlite3.connect(str(data_path("movelog.db")))
+    conn = sqlite3.connect(str(data_path("movelog.db")), timeout=5.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
 
     conn.execute("""CREATE TABLE IF NOT EXISTS moves (
                     id integer PRIMARY KEY AUTOINCREMENT,
@@ -63,7 +64,7 @@ def log_move(source_path, dest_path, chain, confidence, needs_review, file_hash 
         needs_review (bool): whether this move needs manual review
         file_hash (str or None): the SHA-256 hash of the file; if None, it will be computed
     Returns:
-        None
+        int: id of the newly inserted move row.
     """
 
     chain_json = json.dumps(chain)
@@ -74,13 +75,31 @@ def log_move(source_path, dest_path, chain, confidence, needs_review, file_hash 
 
     conn = _connect()
 
-    conn.execute("""INSERT INTO moves (
+    try:
+        with conn:
+            cursor = conn.execute(
+                """INSERT INTO moves (
                 timestamp, source_path, dest_path, chain, confidence, needs_review, file_hash) 
                 VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (timestamp, source_path, dest_path, chain_json, confidence, needs_review_int, file_hash))
+        return cursor.lastrowid
+    finally:
+        conn.close()
+        
 
-    conn.commit()
-    conn.close()
+# ROW TO MOVE TEMPLATE FOR FUTURE USE
+def _row_to_move(row):
+    return {
+        "id": row["id"],
+        "timestamp": row["timestamp"],
+        "source_path": row["source_path"],
+        "dest_path": row["dest_path"],
+        "chain": json.loads(row["chain"]),
+        "confidence": row["confidence"],
+        "needs_review": bool(row["needs_review"]),
+        "undone": bool(row["undone"]),
+        "file_hash": row["file_hash"],
+    }
 
 
 
@@ -99,24 +118,25 @@ def get_recent_moves(limit = 25):
     rows = conn.execute("SELECT * FROM moves ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     conn.close()
 
-    moves = []
 
-    for row in rows:
-        move = {
-            "id": row["id"],
-            "timestamp": row["timestamp"],
-            "source_path": row["source_path"],
-            "dest_path": row["dest_path"],
-            "chain": json.loads(row["chain"]),
-            "confidence": row["confidence"],
-            "needs_review": bool(row["needs_review"]),
-            "undone": bool(row["undone"]),
-            "file_hash": row["file_hash"],
-        }
+    # for row in rows:
+    #     move = {
+    #         "id": row["id"],
+    #         "timestamp": row["timestamp"],
+    #         "source_path": row["source_path"],
+    #         "dest_path": row["dest_path"],
+    #         "chain": json.loads(row["chain"]),
+    #         "confidence": row["confidence"],
+    #         "needs_review": bool(row["needs_review"]),
+    #         "undone": bool(row["undone"]),
+    #         "file_hash": row["file_hash"],
+    #     }
 
-        moves.append(move)
+    #     moves.append(move)
 
-    return moves
+
+
+    return [_row_to_move(row) for row in rows]
 
 
 
@@ -140,17 +160,19 @@ def get_move(move_id):
     if row is None:
         return None
 
-    move = {
-            "id": row["id"],
-            "timestamp": row["timestamp"],
-            "source_path": row["source_path"],
-            "dest_path": row["dest_path"],
-            "chain": json.loads(row["chain"]),
-            "confidence": row["confidence"],
-            "needs_review":bool(row["needs_review"]),
-            "undone": bool(row["undone"]),
-            }
-    return move
+    # move = {
+    #         "id": row["id"],
+    #         "timestamp": row["timestamp"],
+    #         "source_path": row["source_path"],
+    #         "dest_path": row["dest_path"],
+    #         "chain": json.loads(row["chain"]),
+    #         "confidence": row["confidence"],
+    #         "needs_review":bool(row["needs_review"]),
+    #         "undone": bool(row["undone"]),
+    #         }
+    if row is None:
+        return None
+    return _row_to_move(row)
 
 
 def mark_undone(move_id):
@@ -291,3 +313,16 @@ def find_duplicate(file_hash):
         if Path(row["dest_path"]).exists():
             return get_move(row["id"])
     return None
+
+def finalize_undo(move_id, dest_path):
+    """
+    Mark a move as undone and delete any embedding stored at dest_path
+    in a single atomic transaction.
+    """
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute("UPDATE moves SET undone = 1 WHERE id = ?", (move_id,))
+            conn.execute("DELETE FROM embeddings WHERE file_path = ?", (dest_path,))
+    finally:
+        conn.close()

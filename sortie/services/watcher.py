@@ -19,6 +19,7 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 from sortie.core.extension_classifier.JIT import wait_for_file_completion
 from sortie.core.extension_classifier.extension_map import EXT_MAP
+from sortie.core.file_ops import unique_destination
 from sortie.core.hash_util import compute_file_hash
 from sortie.core.config import CategoryNode
 from sortie.core.content_classifier.image import image_candidates
@@ -34,19 +35,7 @@ class FileClassifier:
     def __init__(self, watch_directory: Path = WATCH_DIRECTORY):
         self.watch_directory = Path(watch_directory)
 
-    @staticmethod
-    def unique_destination(destination: Path) -> Path:
-        """
-        Return a path that doesn't exist yet
-        """
-        if not destination.exists():
-            return destination
-        counter = 1
-        while True:
-            candidate = destination.with_name(f"{destination.stem}({counter}){destination.suffix}")
-            if not candidate.exists():
-                return candidate
-            counter+=1
+    unique_destination = staticmethod(unique_destination)
     
 
 

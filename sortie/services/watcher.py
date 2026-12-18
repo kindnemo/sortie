@@ -1,3 +1,5 @@
+import os
+import threading
 import argparse
 import sys
 import time 
@@ -64,35 +66,70 @@ class FileClassifier:
 
 
 
+# Adding an ignore path class for undo.py
+class PathSuppressor:
+    def __init__(self, default_ttl:float = 10.0):
+        self.default_ttl = default_ttl
+        self._entries: dict[str, float] = {}
+        self._lock = threading.Lock()
+    
+    @staticmethod
+    def _normalize(path: Path | str) -> str:
+        return os.path.normcase(str(Path(path).resolve()))
+
+    def ignore(self, path: Path | str, ttl: float | None = None) -> None:
+        key = self._normalize(path)
+        expires_at = time.monotonic() + (self.default_ttl if ttl is None else ttl)
+        with self._lock:
+            self._entries[key] = expires_at
+
+    def is_ignored(self, path: Path | str) -> bool:
+        key = self._normalize(path)
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, exp in self._entries.items() if exp <= now]
+            for k in expired:
+                del self._entries[k]
+            return key in self._entries    
 
 
 class OnMyWatch:
 
-    def __init__(self, watch_directory : Path = WATCH_DIRECTORY, tree = None):  #Defaulting to D directory for now
+    def __init__(self, watch_directory : Path = WATCH_DIRECTORY, tree = None, suppressor: PathSuppressor | None = None):  #Defaulting to D directory for now
         self.watch_directory = Path(watch_directory )
         self.observer = Observer()
         self.tree = tree
+        self.suppressor = suppressor if suppressor is not None else PathSuppressor()
 
-    def run(self):
-        event_handler = Handler(self.watch_directory, tree=self.tree)
+    def start(self):
+        """Start The Watcher service"""
+        event_handler = Handler(self.watch_directory, tree = self.tree, suppressor=self.suppressor)
+
         self.observer.schedule(event_handler, self.watch_directory, recursive=False)
         self.observer.start()
+
+    def stop(self):
+        "Stops The Watcher service cleanly"
+        self.observer.stop()
+        self.observer.join()
+
+    def run(self):
+        self.start()
         try:
             while True:
                 time.sleep(5) 
         except KeyboardInterrupt:
-            self.observer.stop()
-            print("Observer Stopped")
-        
-        self.observer.join()
+            self.stop()
+            print("Observer Stopped")      
 
 
 # Handler class to handle all events
 class Handler(FileSystemEventHandler):
-    def __init__(self, watch_directory: Path, tree=None):
+    def __init__(self, watch_directory: Path, tree=None, suppressor: PathSuppressor | None = None):
         self.watch_directory = watch_directory
         self.watch_root = Path(watch_directory).resolve()
         self.tree = tree
+        self.suppressor = suppressor
 
     # Main File Handler Function
     def handle_files(self, file_path: Path):
@@ -111,6 +148,9 @@ class Handler(FileSystemEventHandler):
 
         if not file_path.exists():
             return
+
+        if self.suppressor is not None and self.suppressor.is_ignored(file_path):
+            return  # Returns the watcher if the files is ignored by undoing
 
         if not wait_for_file_completion(file_path):
             return

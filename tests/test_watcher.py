@@ -1,3 +1,5 @@
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -6,6 +8,7 @@ import numpy as np
 import pytest
 
 from sortie.core.content_classifier.dispatch import ContentDecision, NEEDS_REVIEW, NO_OPINION
+from sortie.core.undo import undo_move
 from sortie.services import watcher
 
 
@@ -538,3 +541,104 @@ def test_main_rejects_missing_cli_directory(tmp_path, capsys):
 
     assert watcher.main([str(missing)]) == 1
     assert "Watch folder not found" in capsys.readouterr().out
+
+
+# ---------- Undo suppression ----------
+
+def test_path_suppressor_ignores_until_ttl_expires(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(watcher.time, "monotonic", lambda: now[0])
+
+    suppressor = watcher.PathSuppressor(default_ttl=5.0)
+    target = tmp_path / "Photo.JPG"
+    suppressor.ignore(target)
+
+    assert suppressor.is_ignored(target) is True
+    if os.name == "nt":
+        assert suppressor.is_ignored(Path(str(target).lower())) is True
+
+    # Repeated checks before expiry must keep ignoring (covers duplicate OS events).
+    now[0] = 104.9
+    assert suppressor.is_ignored(target) is True
+
+    now[0] = 105.0
+    assert suppressor.is_ignored(target) is False
+
+
+def test_handler_skips_suppressed_path_and_sorts_after_ttl(watch_directory, monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(watcher.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(watcher, "wait_for_file_completion", lambda _: True)
+    monkeypatch.setattr(watcher, "compute_file_hash", lambda _: "file-hash")
+
+    watch_directory.mkdir()
+    suppressor = watcher.PathSuppressor(default_ttl=5.0)
+    handler = watcher.Handler(watch_directory, suppressor=suppressor)
+
+    source = watch_directory / "note.txt"
+    source.write_text("hello")
+    handler.handle_files(source)
+
+    moves = watcher.movelog.get_recent_moves()
+    assert len(moves) == 1
+    sorted_dest = watch_directory / "Documents" / "note.txt"
+    assert sorted_dest.exists()
+
+    result = undo_move(moves[0]["id"], on_before_move=suppressor.ignore)
+    assert result.restored_path == source
+
+    handler.on_created(SimpleNamespace(is_directory=False, src_path=str(source)))
+    handler.on_moved(SimpleNamespace(is_directory=False, dest_path=str(source)))
+
+    assert source.exists()
+    assert not sorted_dest.exists()
+    assert len(watcher.movelog.get_recent_moves()) == 1
+
+    # Once the TTL expires, a new event for the same path is sorted normally.
+    now[0] = 16.0
+    handler.on_created(SimpleNamespace(is_directory=False, src_path=str(source)))
+
+    assert not source.exists()
+    assert sorted_dest.exists()
+    assert len(watcher.movelog.get_recent_moves()) == 2
+
+
+def test_on_my_watch_does_not_resort_undone_file(watch_directory, monkeypatch):
+    monkeypatch.setattr(watcher, "wait_for_file_completion", lambda _: True)
+    watch_directory.mkdir()
+
+    watch = watcher.OnMyWatch(watch_directory)
+    watch.start()
+    try:
+        # Allow the OS directory handle to finish opening before dropping the file.
+        time.sleep(0.05)
+
+        source = watch_directory / "note.txt"
+        sorted_dest = watch_directory / "Documents" / "note.txt"
+        source.write_text("hello")
+
+        deadline = time.monotonic() + 5.0
+        moves = []
+        while time.monotonic() < deadline:
+            moves = watcher.movelog.get_recent_moves()
+            if moves and sorted_dest.exists() and not source.exists():
+                break
+            time.sleep(0.05)
+
+        assert len(moves) == 1
+        assert sorted_dest.exists()
+
+        result = undo_move(moves[0]["id"], on_before_move=watch.suppressor.ignore)
+        assert result.restored_path == source
+
+        # Wait long enough for any watchdog events from the undo move to fire.
+        time.sleep(0.6)
+
+        current_moves = watcher.movelog.get_recent_moves()
+        assert source.exists()
+        assert source.read_text() == "hello"
+        assert not sorted_dest.exists()
+        assert len(current_moves) == 1
+        assert current_moves[0]["undone"] is True
+    finally:
+        watch.stop()

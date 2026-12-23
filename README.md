@@ -147,10 +147,10 @@ tests/                  # pytest suite with shared fakes in conftest.py
 - [x] CLIP zero-shot image subfolder classification with a review folder
 - [x] Threshold calibration on real files
 - [x] Document classification (text extraction + sentence embeddings)
-- [ ] OCR fallback for scanned PDFs
-- [ ] Undo for recent moves
-- [ ] Local web GUI 
-- [ ] Semantic search by description (reuses the stored embeddings)
+- [ ] ~OCR fallback for scanned PDFs~ Skipped for now 
+- [x] Undo for recent moves
+- [ ] Local GUI 
+- [x] Semantic search by description (reuses the stored embeddings)
 - [ ] Packaging with PyInstaller
 - [ ] ONNX export and quantization to cut memory use
 

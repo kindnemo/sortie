@@ -1,10 +1,15 @@
+import ast
 import logging
+from pathlib import Path
 import sqlite3
 
 import numpy as np
 import pytest
 
-from sortie.core.search import load_embeddings, rank
+from helpers import E, FakeBackend, TEXT
+from sortie.core import movelog
+from sortie.core.content_classifier import clip_model, text_model
+from sortie.core.search import SearchResult, encode_query, load_embeddings, rank, search
 
 EMBEDDINGS_DDL = """
 CREATE TABLE embeddings(
@@ -270,3 +275,301 @@ def test_load_embeddings_and_rank_end_to_end(db):
 
     empty_matrix, empty_paths = load_embeddings(db, "missing")
     assert rank(v2, empty_matrix, empty_paths, k=5) == []
+
+
+def test_load_embeddings_preserves_unit_norms_and_exposes_unnormalized_rows(tmp_path, monkeypatch, db):
+    db_file = tmp_path / "movelog.db"
+    monkeypatch.setattr(movelog, "data_path", lambda filename: db_file)
+
+    rng = np.random.default_rng(7)
+    unit_vecs = rng.standard_normal((3, 8)).astype(np.float32)
+    unit_vecs = unit_vecs / np.linalg.norm(unit_vecs, axis=1, keepdims=True)
+    for i, vec in enumerate(unit_vecs):
+        movelog.store_embedding(f"/sorted/{i}.jpg", vec, "model-a", "image", file_hash=f"h{i}")
+
+    conn = movelog._connect()
+    try:
+        matrix, _ = load_embeddings(conn, "model-a")
+    finally:
+        conn.close()
+
+    assert np.allclose(np.linalg.norm(matrix, axis=1), 1.0)
+
+    # Confirm an un-normalized row in SQLite is surfaced by norm check rather than hidden.
+    stale = np.array([2.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    _insert_row(db, "/sorted/stale.jpg", "model-old", stale.tobytes())
+    stale_matrix, _ = load_embeddings(db, "model-old")
+    assert not np.allclose(np.linalg.norm(stale_matrix, axis=1), 1.0)
+    assert np.linalg.norm(stale_matrix, axis=1) == pytest.approx([2.0])
+
+
+# ---------- Step 3: encode_query ----------
+
+def test_encode_query_returns_1d_float32_unit_vector():
+    fake = FakeBackend(TEXT, None)
+
+    vec = encode_query(fake, "desert")
+
+    assert vec is not None
+    assert vec.ndim == 1
+    assert vec.shape == (4,)
+    assert vec.dtype == np.float32
+    assert np.allclose(vec, TEXT["desert"])
+    assert np.linalg.norm(vec) == pytest.approx(1.0)
+    assert fake.text_calls == 1
+
+
+def test_encode_query_passes_query_string_untouched():
+    seen = []
+
+    class RecordingBackend(FakeBackend):
+        def encode_texts(self, texts):
+            seen.append(list(texts))
+            return super().encode_texts(texts)
+
+    fake = RecordingBackend({"  desert  ": E[0]}, None)
+
+    vec = encode_query(fake, "  desert  ")
+
+    assert seen == [["  desert  "]]
+    assert np.allclose(vec, E[0])
+
+
+@pytest.mark.parametrize("bad_query", ["", " ", "   ", "\t\n", None])
+def test_encode_query_empty_or_non_string_skips_backend(bad_query):
+    class TrackingBackend(FakeBackend):
+        def __init__(self):
+            super().__init__(TEXT, None, loaded=True)
+            self.ensure_calls = 0
+
+        def ensure_loaded(self):
+            self.ensure_calls += 1
+            return super().ensure_loaded()
+
+    fake = TrackingBackend()
+
+    assert encode_query(fake, bad_query) is None
+    assert fake.ensure_calls == 0
+    assert fake.text_calls == 0
+
+
+def test_encode_query_returns_none_when_backend_unavailable():
+    fake = FakeBackend(TEXT, None, loaded=False)
+
+    assert encode_query(fake, "desert") is None
+    assert fake.text_calls == 0
+
+
+@pytest.mark.parametrize("bad_shape", [(4,), (2, 4)])
+def test_encode_query_rejects_non_single_row_output(bad_shape):
+    class BadShapeBackend(FakeBackend):
+        def encode_texts(self, texts):
+            return np.ones(bad_shape, dtype=np.float32)
+
+    fake = BadShapeBackend({}, None)
+
+    with pytest.raises(ValueError, match="shape"):
+        encode_query(fake, "desert")
+
+
+def test_encode_query_integrates_with_load_embeddings_and_rank(db):
+    _insert_row(db, "/sorted/desert.jpg", "model-a", E[0].tobytes())
+    _insert_row(db, "/sorted/meme.jpg", "model-a", E[1].tobytes())
+
+    fake = FakeBackend(TEXT, None)
+    query_vec = encode_query(fake, "meme")
+    matrix, paths = load_embeddings(db, "model-a", expected_dim=query_vec.shape[0])
+
+    assert rank(query_vec, matrix, paths, k=2) == [
+        ("/sorted/meme.jpg", pytest.approx(1.0)),
+        ("/sorted/desert.jpg", pytest.approx(0.0)),
+    ]
+
+
+# ---------- Step 4: search ----------
+
+def _touch_files(tmp_path, names):
+    paths = {}
+    for name in names:
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("data")
+        paths[name] = str(p)
+    return paths
+
+
+def test_search_returns_grouped_results_sorted_by_score(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["a.jpg", "b.jpg", "doc1.pdf", "doc2.pdf"])
+    v_diag = np.array([0.8, 0.6, 0.0, 0.0], dtype=np.float32)
+
+    _insert_row(db, files["a.jpg"], clip_model.MODEL_ID, E[1].tobytes(), modality="image")
+    _insert_row(db, files["b.jpg"], clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, files["doc1.pdf"], text_model.MODEL_ID, v_diag.tobytes(), modality="document")
+    _insert_row(db, files["doc2.pdf"], text_model.MODEL_ID, E[0].tobytes(), modality="document")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    out = search("desert", k=2, conn=db)
+
+    assert set(out) == {"images", "documents"}
+    assert out["images"] == [
+        SearchResult(path=files["b.jpg"], modality="image", score=pytest.approx(1.0)),
+        SearchResult(path=files["a.jpg"], modality="image", score=pytest.approx(0.0)),
+    ]
+    assert out["documents"] == [
+        SearchResult(path=files["doc2.pdf"], modality="document", score=pytest.approx(1.0)),
+        SearchResult(path=files["doc1.pdf"], modality="document", score=pytest.approx(0.8)),
+    ]
+
+
+def test_search_drops_missing_files_without_losing_k_or_deleting_rows(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["second.jpg", "third.jpg"])
+    missing = str(tmp_path / "deleted.jpg")
+    folder = tmp_path / "subdir"
+    folder.mkdir()
+
+    v_second = np.array([0.8, 0.6, 0.0, 0.0], dtype=np.float32)
+    v_third = np.array([0.6, 0.8, 0.0, 0.0], dtype=np.float32)
+
+    _insert_row(db, missing, clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, str(folder), clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, files["second.jpg"], clip_model.MODEL_ID, v_second.tobytes(), modality="image")
+    _insert_row(db, files["third.jpg"], clip_model.MODEL_ID, v_third.tobytes(), modality="image")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    out = search("desert", k=2, conn=db)
+
+    assert out["images"] == [
+        SearchResult(path=files["second.jpg"], modality="image", score=pytest.approx(0.8)),
+        SearchResult(path=files["third.jpg"], modality="image", score=pytest.approx(0.6)),
+    ]
+    # Search must remain read-only and leave stale rows in SQLite untouched.
+    row_count = db.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
+    assert row_count == 4
+
+
+def test_search_isolates_unloaded_backend(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["a.jpg", "a.pdf"])
+    _insert_row(db, files["a.jpg"], clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, files["a.pdf"], text_model.MODEL_ID, E[0].tobytes(), modality="document")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None, loaded=False))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None, loaded=True))
+
+    out = search("desert", k=5, conn=db)
+
+    assert out["images"] == []
+    assert out["documents"] == [
+        SearchResult(path=files["a.pdf"], modality="document", score=pytest.approx(1.0)),
+    ]
+
+
+def test_search_isolates_and_logs_backend_exception(db, tmp_path, monkeypatch, caplog):
+    files = _touch_files(tmp_path, ["a.jpg", "a.pdf"])
+    _insert_row(db, files["a.jpg"], clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, files["a.pdf"], text_model.MODEL_ID, E[0].tobytes(), modality="document")
+
+    class ExplodingBackend(FakeBackend):
+        def encode_texts(self, texts):
+            raise RuntimeError("encoder crashed")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", ExplodingBackend(TEXT, None))
+
+    with caplog.at_level(logging.ERROR):
+        out = search("desert", k=5, conn=db)
+
+    assert out["images"] == [
+        SearchResult(path=files["a.jpg"], modality="image", score=pytest.approx(1.0)),
+    ]
+    assert out["documents"] == []
+    assert "documents" in caplog.text
+    assert "encoder crashed" in caplog.text
+
+
+def test_search_skips_backends_on_empty_db_bad_queries_and_non_positive_k(db, tmp_path, monkeypatch):
+    class TrackingBackend(FakeBackend):
+        def __init__(self):
+            super().__init__(TEXT, None, loaded=True)
+            self.ensure_calls = 0
+
+        def ensure_loaded(self):
+            self.ensure_calls += 1
+            return True
+
+    img_backend = TrackingBackend()
+    doc_backend = TrackingBackend()
+    monkeypatch.setattr(clip_model, "backend", img_backend)
+    monkeypatch.setattr(text_model, "backend", doc_backend)
+
+    # Zero indexed rows: neither model should be woken up.
+    assert search("desert", k=5, conn=db) == {"images": [], "documents": []}
+    assert img_backend.ensure_calls == 0
+    assert doc_backend.ensure_calls == 0
+
+    files = _touch_files(tmp_path, ["a.jpg"])
+    _insert_row(db, files["a.jpg"], clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+
+    for bad_query, bad_k in [("", 5), ("   ", 5), (None, 5), ("desert", 0), ("desert", -2)]:
+        assert search(bad_query, k=bad_k, conn=db) == {"images": [], "documents": []}
+
+    assert img_backend.ensure_calls == 0
+    assert doc_backend.ensure_calls == 0
+
+
+def test_search_uses_query_dim_instead_of_stale_majority(db, tmp_path, monkeypatch, caplog):
+    files = _touch_files(tmp_path, ["stale1.jpg", "stale2.jpg", "stale3.jpg", "fresh.jpg"])
+    stale_vec = np.array([1.0, 0.0], dtype=np.float32)
+
+    for name in ("stale1.jpg", "stale2.jpg", "stale3.jpg"):
+        _insert_row(db, files[name], clip_model.MODEL_ID, stale_vec.tobytes(), modality="image")
+    _insert_row(db, files["fresh.jpg"], clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    with caplog.at_level(logging.WARNING):
+        out = search("desert", k=5, conn=db)
+
+    assert out["images"] == [
+        SearchResult(path=files["fresh.jpg"], modality="image", score=pytest.approx(1.0)),
+    ]
+    assert out["documents"] == []
+    assert "expected dim 4, got 2" in caplog.text
+
+
+def test_search_opens_and_closes_movelog_when_conn_is_none(tmp_path, monkeypatch):
+    db_file = tmp_path / "movelog.db"
+    monkeypatch.setattr(movelog, "data_path", lambda filename: db_file)
+
+    img = tmp_path / "desert.jpg"
+    img.write_text("img")
+    movelog.store_embedding(str(img), E[0], clip_model.MODEL_ID, "image", file_hash="h1")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    out = search("desert", k=5)
+
+    assert out == {
+        "images": [SearchResult(path=str(img), modality="image", score=pytest.approx(1.0))],
+        "documents": [],
+    }
+
+
+def test_watcher_does_not_import_search():
+    watcher_path = Path(__file__).resolve().parents[1] / "sortie" / "services" / "watcher.py"
+    tree = ast.parse(watcher_path.read_text(encoding="utf-8"))
+
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+
+    assert not any("search" in name for name in imported)

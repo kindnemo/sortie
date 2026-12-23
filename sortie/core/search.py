@@ -1,7 +1,12 @@
+from dataclasses import dataclass
 from collections import Counter
 import logging
 import sqlite3
 import numpy as np
+from pathlib import Path
+
+from sortie.core import movelog
+from sortie.core.content_classifier import clip_model, text_model
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +23,7 @@ def load_embeddings(
 
     for file_path, blob in rows:
         if blob is None or len(blob) == 0 or len(blob) % 4 != 0:
-            logger.warning("Skipping non-finite embedding for %s", file_path)
+            logger.warning("Skipping malformed (empty or bad length) embedding for %s", file_path)
             continue
 
         vec = np.frombuffer(blob, dtype = np.float32)
@@ -79,3 +84,97 @@ def rank(query_vec, matrix, paths, k) -> list[tuple[str, float]]:
     scores = m @ q #dot product of query vector and DB matrix
     top_indices = np.argsort(-scores)[:k]
     return [(paths[int(i)], float(scores[i])) for i in top_indices]
+
+
+
+def encode_query(backend, query: str) -> np.ndarray | None:
+    "Encodes the search query into a 1D float32 vector"
+    if not isinstance(query, str) or not query.strip():
+        return None
+    if not backend.ensure_loaded():
+        return None
+
+    vecs = np.asarray(backend.encode_texts([query]), dtype=np.float32)
+    if vecs.ndim != 2 or vecs.shape[0] != 1:
+        raise ValueError(f"Expected shape (1, dim) from encode_texts, got {vecs.shape}")
+    return vecs[0]
+
+
+@dataclass(frozen=True) #Makes the class immutable
+class SearchResult:
+    path: str
+    modality: str
+    score: float
+
+
+_MODALITIES_ = (
+    ("images", clip_model, "image"),
+    ("documents", text_model, "document"),
+)
+
+def _has_embeddings(conn: sqlite3.Connection, model_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM embeddings WHERE model_name = ? LIMIT 1",
+        (model_name,),
+    ).fetchone()
+    return row is not None
+
+def _search_modality(
+        conn: sqlite3.Connection,
+        model_module,
+        modality: str,
+        query: str,
+        k: int,
+) -> list[SearchResult]:
+    backend = model_module.backend
+    model_name = getattr(backend, "model_name", model_module.MODEL_ID)
+
+    if not _has_embeddings(conn, model_name):
+        return []
+
+    query_vec = encode_query(backend, query)
+    if query_vec is None:
+        return []
+
+    matrix, paths = load_embeddings(conn, model_name, expected_dim = query_vec.shape[0])
+    ranked = rank(query_vec, matrix, paths, k = len(paths))
+
+    results : list[SearchResult] = []
+
+    # Iterating over the files and finding out the scores
+    for file_path, score in ranked:
+        if not Path(file_path).is_file():
+            continue
+        results.append(SearchResult(path=file_path, modality=modality, score=score))
+        # Only showing top K results
+        if len(results) >= k:
+            break
+
+    return results
+
+
+def search(query: str, k: int = 10, conn: sqlite3.Connection | None = None,) -> dict[str, list[SearchResult]]:
+    """Searches both images and documents embeddings, grouped by modality"""
+
+    results = {
+        group: [] for group, _, _ in _MODALITIES_
+    }
+
+    if not isinstance(query, str) or not query.strip() or k <= 0:
+        return results
+
+    own_conn = conn is None
+    active_conn = movelog._connect() if own_conn else conn
+
+    # Trying for each modaliity
+    try:
+        for group, model_module, modality in _MODALITIES_:
+            try:
+                results[group] = _search_modality(active_conn, model_module, modality, query, k)
+            except Exception:
+                logger.exception("Search failed for %s", group)
+                results[group] = []
+    finally:
+        if own_conn:
+            active_conn.close()
+    return results

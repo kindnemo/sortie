@@ -106,10 +106,14 @@ class SearchResult:
     modality: str
     score: float
 
+# Calibrated through testing don't change
+# (24-12-2026) Query Count : 23, Noise Ceiling : 0.2478 / 0.1693
+IMAGE_SEARCH_MIN_SCORE = 0.25 
+DOC_SEARCH_MIN_SCORE = 0.20
 
 _MODALITIES_ = (
-    ("images", clip_model, "image"),
-    ("documents", text_model, "document"),
+    ("images", clip_model, "image", IMAGE_SEARCH_MIN_SCORE),
+    ("documents", text_model, "document", DOC_SEARCH_MIN_SCORE),
 )
 
 def _has_embeddings(conn: sqlite3.Connection, model_name: str) -> bool:
@@ -125,6 +129,7 @@ def _search_modality(
         modality: str,
         query: str,
         k: int,
+        min_score: float | None = None
 ) -> list[SearchResult]:
     backend = model_module.backend
     model_name = getattr(backend, "model_name", model_module.MODEL_ID)
@@ -150,14 +155,17 @@ def _search_modality(
         if len(results) >= k:
             break
 
+    if not results or (min_score is not None and results[0].score < min_score):
+        return []
+
     return results
 
 
-def search(query: str, k: int = 10, conn: sqlite3.Connection | None = None,) -> dict[str, list[SearchResult]]:
+def search(query: str, k: int = 10, conn: sqlite3.Connection | None = None, min_scores: dict[str, float | None] | None = None) -> dict[str, list[SearchResult]]:
     """Searches both images and documents embeddings, grouped by modality"""
 
     results = {
-        group: [] for group, _, _ in _MODALITIES_
+        group: [] for group, _, _, _ in _MODALITIES_
     }
 
     if not isinstance(query, str) or not query.strip() or k <= 0:
@@ -168,9 +176,14 @@ def search(query: str, k: int = 10, conn: sqlite3.Connection | None = None,) -> 
 
     # Trying for each modaliity
     try:
-        for group, model_module, modality in _MODALITIES_:
+        for group, model_module, modality, default_min in _MODALITIES_:
+            cutoff = (
+                min_scores[group]
+                if(min_scores is not None and group in min_scores)
+                else default_min
+            )
             try:
-                results[group] = _search_modality(active_conn, model_module, modality, query, k)
+                results[group] = _search_modality(active_conn, model_module, modality, query, k, min_score=cutoff)
             except Exception:
                 logger.exception("Search failed for %s", group)
                 results[group] = []

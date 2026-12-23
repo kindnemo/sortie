@@ -2,3 +2,5 @@ __pycache__
 .venv
 sortie.egg-info/
 .vscode
+scripts
+search_scores.txt

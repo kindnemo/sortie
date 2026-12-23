@@ -1,7 +1,9 @@
+from contextlib import nullcontext
 import sys
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -90,3 +92,42 @@ def test_load_clip_caches_failure_without_retrying(monkeypatch):
 def test_backend_exposes_model_id():
     assert clip_model.MODEL_ID == f"{clip_model.MODEL_NAME}:{clip_model.PRETRAINED}"
     assert clip_model.backend.model_name == clip_model.MODEL_ID
+
+
+def test_encode_texts_normalizes_vectors_and_returns_2d_numpy(monkeypatch):
+    class FakeTensor:
+        def __init__(self, array):
+            self.array = np.asarray(array, dtype=np.float32)
+
+        def norm(self, dim=-1, keepdim=True):
+            return FakeTensor(np.linalg.norm(self.array, axis=dim, keepdims=keepdim))
+
+        def __truediv__(self, other):
+            return FakeTensor(self.array / other.array)
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self.array
+
+    seen_tokens = []
+    calls, model, preprocess, _ = fake_open_clip(monkeypatch)
+    model.encode_text = lambda tokens: FakeTensor([[3.0, 4.0, 0.0, 0.0]])
+    monkeypatch.setattr(
+        sys.modules["open_clip"],
+        "get_tokenizer",
+        lambda name: (lambda texts: seen_tokens.append(list(texts)) or texts),
+    )
+
+    fake_torch = ModuleType("torch")
+    fake_torch.no_grad = nullcontext
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    out = clip_model.CLIPBackend().encode_texts(["desert"])
+
+    assert seen_tokens == [["desert"]]
+    assert out.shape == (1, 4)
+    assert out.dtype == np.float32
+    assert np.linalg.norm(out, axis=1) == pytest.approx([1.0])
+    assert np.allclose(out[0], [0.6, 0.8, 0.0, 0.0])

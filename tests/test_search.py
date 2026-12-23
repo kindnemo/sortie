@@ -2,14 +2,25 @@ import ast
 import logging
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace as NS
 
 import numpy as np
+from PIL import Image
 import pytest
 
 from helpers import E, FakeBackend, TEXT
 from sortie.core import movelog
-from sortie.core.content_classifier import clip_model, text_model
-from sortie.core.search import SearchResult, encode_query, load_embeddings, rank, search
+from sortie.core.content_classifier import clip_model, document, image, text_model
+from sortie.core.content_classifier.dispatch import classify_content
+from sortie.core.search import (
+    DOC_SEARCH_MIN_SCORE,
+    IMAGE_SEARCH_MIN_SCORE,
+    SearchResult,
+    encode_query,
+    load_embeddings,
+    rank,
+    search,
+)
 
 EMBEDDINGS_DDL = """
 CREATE TABLE embeddings(
@@ -573,3 +584,137 @@ def test_watcher_does_not_import_search():
             imported.update(f"{node.module}.{alias.name}" for alias in node.names)
 
     assert not any("search" in name for name in imported)
+
+
+# ---------- Step 5: group-level gating & write-path consistency ----------
+
+def _unit_vec_with_dot(target_score: float) -> np.ndarray:
+    """Return a unit vector whose dot product with E[0] equals target_score."""
+    return np.array([target_score, np.sqrt(1.0 - target_score ** 2), 0.0, 0.0], dtype=np.float32)
+
+
+def test_search_hides_group_when_best_score_below_min(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["low_img.jpg", "ok_doc.pdf", "low_doc.pdf"])
+    img_below = _unit_vec_with_dot(IMAGE_SEARCH_MIN_SCORE - 0.05)
+    doc_above = _unit_vec_with_dot(DOC_SEARCH_MIN_SCORE + 0.05)
+    doc_below = _unit_vec_with_dot(DOC_SEARCH_MIN_SCORE - 0.05)
+
+    _insert_row(db, files["low_img.jpg"], clip_model.MODEL_ID, img_below.tobytes(), modality="image")
+    _insert_row(db, files["ok_doc.pdf"], text_model.MODEL_ID, doc_above.tobytes(), modality="document")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    out = search("desert", k=5, conn=db)
+    assert out["images"] == []
+    assert out["documents"] == [
+        SearchResult(path=files["ok_doc.pdf"], modality="document", score=pytest.approx(DOC_SEARCH_MIN_SCORE + 0.05)),
+    ]
+
+    db.execute("DELETE FROM embeddings WHERE file_path = ?", (files["ok_doc.pdf"],))
+    _insert_row(db, files["low_doc.pdf"], text_model.MODEL_ID, doc_below.tobytes(), modality="document")
+
+    out_low = search("desert", k=5, conn=db)
+    assert out_low == {"images": [], "documents": []}
+
+
+def test_search_keeps_tail_results_when_group_clears_min_score(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["top.jpg", "tail.jpg"])
+    v_top = _unit_vec_with_dot(IMAGE_SEARCH_MIN_SCORE + 0.05)
+    v_tail = E[1]  # score 0.0 < IMAGE_SEARCH_MIN_SCORE, kept because group passes
+
+    _insert_row(db, files["top.jpg"], clip_model.MODEL_ID, v_top.tobytes(), modality="image")
+    _insert_row(db, files["tail.jpg"], clip_model.MODEL_ID, v_tail.tobytes(), modality="image")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    out = search("desert", k=5, conn=db)
+
+    assert out["images"] == [
+        SearchResult(path=files["top.jpg"], modality="image", score=pytest.approx(IMAGE_SEARCH_MIN_SCORE + 0.05)),
+        SearchResult(path=files["tail.jpg"], modality="image", score=pytest.approx(0.0)),
+    ]
+
+
+def test_search_checks_group_floor_after_dropping_missing_files(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["live_low.jpg"])
+    missing_high = str(tmp_path / "deleted_high.jpg")
+    v_low = _unit_vec_with_dot(IMAGE_SEARCH_MIN_SCORE - 0.10)
+
+    _insert_row(db, missing_high, clip_model.MODEL_ID, E[0].tobytes(), modality="image")
+    _insert_row(db, files["live_low.jpg"], clip_model.MODEL_ID, v_low.tobytes(), modality="image")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    # Deleted file scores 1.0, but live survivor is below floor so group must hide.
+    assert search("desert", k=5, conn=db)["images"] == []
+
+
+def test_search_min_scores_override_disables_gating(db, tmp_path, monkeypatch):
+    files = _touch_files(tmp_path, ["low.jpg", "low.pdf"])
+    v_low = _unit_vec_with_dot(0.10)
+
+    _insert_row(db, files["low.jpg"], clip_model.MODEL_ID, v_low.tobytes(), modality="image")
+    _insert_row(db, files["low.pdf"], text_model.MODEL_ID, v_low.tobytes(), modality="document")
+
+    monkeypatch.setattr(clip_model, "backend", FakeBackend(TEXT, None))
+    monkeypatch.setattr(text_model, "backend", FakeBackend(TEXT, None))
+
+    assert search("desert", k=5, conn=db) == {"images": [], "documents": []}
+
+    raw = search("desert", k=5, conn=db, min_scores={"images": None, "documents": None})
+    assert raw == {
+        "images": [SearchResult(path=files["low.jpg"], modality="image", score=pytest.approx(0.10))],
+        "documents": [SearchResult(path=files["low.pdf"], modality="document", score=pytest.approx(0.10))],
+    }
+
+
+def test_classify_content_and_store_embedding_are_searchable(tmp_path, monkeypatch):
+    db_file = tmp_path / "movelog.db"
+    monkeypatch.setattr(movelog, "data_path", lambda filename: db_file)
+
+    img_file = tmp_path / "sample.jpg"
+    Image.new("RGB", (8, 8)).save(img_file)
+    doc_file = tmp_path / "sample.txt"
+    doc_file.write_text("report body text that is long enough to extract cleanly for testing purposes.")
+
+    tree = NS(children={
+        "Images": NS(children={"deserts": NS(name="deserts", prompts=["desert"])}),
+        "Documents": NS(children={"reports": NS(name="reports", prompts=["report"])}),
+    })
+
+    img_backend = FakeBackend({**TEXT, "report": E[2]}, E[0])
+    doc_backend = FakeBackend({**TEXT, "report": E[2], doc_file.read_text(): E[2]}, None)
+    monkeypatch.setattr(image, "backend", img_backend)
+    monkeypatch.setattr(clip_model, "backend", img_backend)
+    monkeypatch.setattr(document, "backend", doc_backend)
+    monkeypatch.setattr(text_model, "backend", doc_backend)
+
+    img_decision = classify_content(img_file, "Images", tree)
+    doc_decision = classify_content(doc_file, "Documents", tree)
+
+    movelog.store_embedding(
+        str(img_file),
+        img_decision.embedding,
+        img_decision.model_name,
+        img_decision.modality,
+        file_hash="img-h",
+    )
+    movelog.store_embedding(
+        str(doc_file),
+        doc_decision.embedding,
+        doc_decision.model_name,
+        doc_decision.modality,
+        file_hash="doc-h",
+    )
+
+    assert search("desert", k=5) == {
+        "images": [SearchResult(path=str(img_file), modality="image", score=pytest.approx(1.0))],
+        "documents": [],
+    }
+    assert search("report", k=5) == {
+        "images": [],
+        "documents": [SearchResult(path=str(doc_file), modality="document", score=pytest.approx(1.0))],
+    }

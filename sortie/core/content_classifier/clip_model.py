@@ -13,6 +13,8 @@ MODEL_NAME = "ViT-B-16-quickgelu"  #Changed from ViT-B-32 to ViT-B-16-quickgelu 
 PRETRAINED = "openai"
 MODEL_ID = f"{MODEL_NAME}:{PRETRAINED}"
 
+_load_lock = threading.Lock()
+
 def load_clip() -> bool:
     """
     Returns True if the model is ready, False if we should abstain.
@@ -24,19 +26,25 @@ def load_clip() -> bool:
     if _load_failed:
         return False
 
+    with _load_lock:
+        if _model is not None:
+            return True
+        if _load_failed:
+            return False
+        
+        try:
+            import open_clip
+            model, _, preprocess = open_clip.create_model_and_transforms(MODEL_NAME, pretrained=PRETRAINED)
 
-    try:
-        import open_clip
-        model, _, _preprocess = open_clip.create_model_and_transforms(MODEL_NAME, pretrained=PRETRAINED)
+            model.eval()
+            tokenizer = open_clip.get_tokenizer(MODEL_NAME)
+        except Exception as e:
+            logger.exception("Failed to load CLIP Model: %s", MODEL_ID)
+            _load_failed = True
+            return False
 
-        model.eval()
-        tokenizer = open_clip.get_tokenizer(MODEL_NAME)
-    except Exception as e:
-        _load_failed = True
-        return False
-
-    _model, _preprocess, _tokenizer = model, _preprocess, tokenizer
-    return True
+        _preprocess, _tokenizer, _model  = preprocess, tokenizer, model
+        return True
 
 class CLIPBackend:
     model_name = MODEL_ID

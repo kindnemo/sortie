@@ -286,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Warning: could not load category tree ({e}); sorting by extension only")
     
     print(f"Watching {folder} (from {source})")
+    from sortie.core.backfill import start_backfill_thread
+    start_backfill_thread(folder)
     OnMyWatch(folder, tree=tree).run()
     return 0
 

@@ -1,4 +1,6 @@
 import sys
+import threading
+import time
 from types import ModuleType
 
 import numpy as np
@@ -128,3 +130,71 @@ def test_encode_texts_raises_when_model_cannot_load(monkeypatch):
         text_model.TextBackend().encode_texts(["anything"])
 
     assert calls["encode"] == []   # never reached the model
+
+
+def test_load_text_model_is_thread_safe_under_concurrent_race(monkeypatch):
+    calls = fake_sentence_transformers(monkeypatch)
+    orig_cls = sys.modules["sentence_transformers"].SentenceTransformer
+
+    class SlowSentenceTransformer(orig_cls):
+        def __init__(self, name):
+            time.sleep(0.05)
+            super().__init__(name)
+
+    monkeypatch.setattr(sys.modules["sentence_transformers"], "SentenceTransformer", SlowSentenceTransformer)
+
+    barrier = threading.Barrier(2)
+    results = []
+
+    def worker():
+        barrier.wait(timeout=2.0)
+        results.append(text_model.load_text_model())
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert results == [True, True]
+    assert calls["init"] == [text_model.MODEL_NAME]
+
+
+def test_load_text_model_blocks_second_thread_and_caches_failure(monkeypatch):
+    calls = fake_sentence_transformers(monkeypatch, fail=True)
+    orig_cls = sys.modules["sentence_transformers"].SentenceTransformer
+    entered = threading.Event()
+    release = threading.Event()
+
+    class GatedFailingTransformer(orig_cls):
+        def __init__(self, name):
+            entered.set()
+            assert release.wait(timeout=2.0)
+            super().__init__(name)
+
+    monkeypatch.setattr(sys.modules["sentence_transformers"], "SentenceTransformer", GatedFailingTransformer)
+
+    results = []
+    t2_done = threading.Event()
+
+    t1 = threading.Thread(target=lambda: results.append(text_model.load_text_model()))
+    t1.start()
+    assert entered.wait(timeout=2.0)
+
+    def second_worker():
+        results.append(text_model.load_text_model())
+        t2_done.set()
+
+    t2 = threading.Thread(target=second_worker)
+    t2.start()
+
+    assert not t2_done.wait(timeout=0.05)
+    release.set()
+
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert results == [False, False]
+    assert len(calls["init"]) == 1
+    assert text_model._load_failed is True
+    assert text_model._model is None

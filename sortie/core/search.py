@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sortie.core import movelog
 from sortie.core.content_classifier import clip_model, text_model
+from sortie.core.content_classifier.dispatch import resolve_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ def _search_modality(
         min_score: float | None = None
 ) -> list[SearchResult]:
     backend = model_module.backend
-    model_name = getattr(backend, "model_name", model_module.MODEL_ID)
+    model_name = resolve_model_name(model_module)
 
     if not _has_embeddings(conn, model_name):
         return []

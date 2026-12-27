@@ -60,13 +60,14 @@ def _text_features(candidates):
     return out
 
 
-def image_features(path):
+def image_features(path, active_backend=None):
     """ Converts an image into a normalized CLIP embedding vector. """
-    
-
+    be = backend if active_backend is None else active_backend
+    if not be.ensure_loaded():
+        return None
     from PIL import Image
     with Image.open(path) as img:
-        return backend.encode_image(img)
+        return np.asarray(be.encode_image(img), dtype=np.float32)
 
 def score_image(path, candidates):
     """
@@ -84,6 +85,8 @@ def score_image(path, candidates):
 
     try:
         img_f = image_features(path)
+        if img_f is None:
+            return None, None
     except Exception as e:
         print(f"Error processing image {path}: {e}")
         logger.warning("Error Processing image %s: %s", path, e)

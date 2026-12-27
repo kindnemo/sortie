@@ -1,5 +1,6 @@
 import logging
 import numpy as np
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -8,6 +9,8 @@ _load_failed = False
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L12-v2"
 MODEL_ID = MODEL_NAME
+
+_load_lock = threading.Lock()
 
 def load_text_model() -> bool:
     """
@@ -19,15 +22,21 @@ def load_text_model() -> bool:
     if _load_failed:
         return False
 
-    try:
-        from sentence_transformers import SentenceTransformer
-        _model = SentenceTransformer(MODEL_NAME)
-        return True
+    with _load_lock:
+        if _model is not None:
+            return True
+        if _load_failed:
+            return False 
 
-    except Exception:
-        logger.exception("Failed to load text classification mo`del: %s", MODEL_NAME)
-        _load_failed = True
-        return False
+        try:
+            from sentence_transformers import SentenceTransformer
+            _model = SentenceTransformer(MODEL_NAME)
+            return True
+
+        except Exception:
+            logger.exception("Failed to load text classification mo`del: %s", MODEL_NAME)
+            _load_failed = True
+            return False
 
 
 class TextBackend:

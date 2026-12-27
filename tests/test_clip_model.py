@@ -1,5 +1,7 @@
 from contextlib import nullcontext
 import sys
+import threading
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -131,3 +133,73 @@ def test_encode_texts_normalizes_vectors_and_returns_2d_numpy(monkeypatch):
     assert out.dtype == np.float32
     assert np.linalg.norm(out, axis=1) == pytest.approx([1.0])
     assert np.allclose(out[0], [0.6, 0.8, 0.0, 0.0])
+
+
+def test_load_clip_is_thread_safe_under_concurrent_race(monkeypatch):
+    calls, _, _, _ = fake_open_clip(monkeypatch)
+    orig_create = sys.modules["open_clip"].create_model_and_transforms
+
+    def slow_create(name, *, pretrained):
+        time.sleep(0.05)
+        return orig_create(name, pretrained=pretrained)
+
+    monkeypatch.setattr(sys.modules["open_clip"], "create_model_and_transforms", slow_create)
+
+    barrier = threading.Barrier(2)
+    results = []
+
+    def worker():
+        barrier.wait(timeout=2.0)
+        results.append(clip_model.load_clip())
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert results == [True, True]
+    assert len(calls["create"]) == 1
+    assert calls["eval"] == 1
+    assert len(calls["tokenizer"]) == 1
+
+
+def test_load_clip_blocks_second_thread_and_caches_failure_cleanly(monkeypatch):
+    calls, _, _, _ = fake_open_clip(monkeypatch, fail_tokenizer=True)
+    orig_create = sys.modules["open_clip"].create_model_and_transforms
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_create(name, *, pretrained):
+        entered.set()
+        assert release.wait(timeout=2.0)
+        return orig_create(name, pretrained=pretrained)
+
+    monkeypatch.setattr(sys.modules["open_clip"], "create_model_and_transforms", gated_create)
+
+    results = []
+    t2_done = threading.Event()
+
+    t1 = threading.Thread(target=lambda: results.append(clip_model.load_clip()))
+    t1.start()
+    assert entered.wait(timeout=2.0)
+
+    def second_worker():
+        results.append(clip_model.load_clip())
+        t2_done.set()
+
+    t2 = threading.Thread(target=second_worker)
+    t2.start()
+
+    # Waiter must remain blocked on _load_lock until the first load completes.
+    assert not t2_done.wait(timeout=0.05)
+    release.set()
+
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert results == [False, False]
+    assert len(calls["create"]) == 1
+    assert clip_model._load_failed is True
+    assert clip_model._model is None
+    assert clip_model._preprocess is None

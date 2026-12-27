@@ -70,3 +70,8 @@ def classify_content(path, top_category, tree, threshold=None) -> ContentDecisio
     except Exception:
         logger.exception("content classification failed for %s", path)
         return NO_OPINION
+
+
+def resolve_model_name(model_module)-> str:
+    backend = model_module.backend
+    return getattr(backend, "model_name", model_module.MODEL_ID)

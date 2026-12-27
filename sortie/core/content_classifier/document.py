@@ -62,15 +62,16 @@ def _text_features(cands):
     return out
 
 
-def document_features(path):
+def document_features(path, active_backend=None):
     """Extract a document's text and return its normalized embedding."""
     doc_text = extract_text(path)
 
     if doc_text is None:
         return None
-    if not backend.ensure_loaded():
+    be = backend if active_backend is None else active_backend
+    if not be.ensure_loaded():
         return None
-    return backend.encode_texts([doc_text])[0]
+    return np.asarray(be.encode_texts([doc_text])[0], dtype=np.float32)
 
 
 def score_document(path, cands):
